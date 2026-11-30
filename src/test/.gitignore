@@ -4,3 +4,5 @@ xadd
 endbr32
 bswap
 memsafe
+hintnop
+singlestep
