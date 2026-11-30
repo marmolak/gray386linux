@@ -7,11 +7,13 @@
  * do_invalid_op() hands such traps from flat 32-bit user mode to
  * i486_emu_handle(), which decodes the instruction and emulates it.
  */
+#include <linux/highmem.h>
 #include <linux/kernel.h>
 #include <linux/sched.h>
 #include <linux/mm.h>
 #include <linux/signal.h>
 #include <linux/stddef.h>
+#include <linux/string.h>
 #include <linux/swab.h>
 #include <linux/uaccess.h>
 #include <asm/i486_emu.h>
@@ -129,31 +131,106 @@ typedef bool (*emu_op_t)(struct pt_regs *regs, const struct i486_insn *insn,
 			 unsigned long *dest);
 
 /*
+ * Read-modify-write of an operand in user memory. The operand may
+ * span two pages. Returns 0, or -EFAULT after raising SIGSEGV.
+ */
+static int emu_rmw_mem(struct pt_regs *regs, const struct i486_insn *insn,
+		       emu_op_t op)
+{
+	struct mm_struct *mm = current->mm;
+	unsigned long ea, fault_addr, val = 0;
+	unsigned int off, len0, len1;
+	struct page *pages[2];
+	char *map[2];
+	int npages, i, ret;
+	bool write;
+
+	ea = emu_ea(regs, insn);
+	if (!access_ok(VERIFY_WRITE, (void __user *)ea, insn->size)) {
+		emu_sigsegv(ea);
+		return -EFAULT;
+	}
+
+	off = ea & ~PAGE_MASK;
+	len0 = min_t(unsigned int, insn->size, PAGE_SIZE - off);
+	len1 = insn->size - len0;
+	npages = len1 ? 2 : 1;
+
+	/*
+	 * Pin the page(s) for writing. get_user_pages() with write set
+	 * breaks copy-on-write and fails for mappings that are not
+	 * writable. Writing through the user address would not be safe on
+	 * an i386: without CR0.WP the CPU ignores page write protection in
+	 * kernel mode, so we could write to a page shared with another
+	 * process or to the page cache.
+	 *
+	 * mmap_sem is held until the write is done, so that no fork(),
+	 * munmap() or mprotect() can change the mapping of the pinned
+	 * pages meanwhile.
+	 */
+	down_read(&mm->mmap_sem);
+	ret = get_user_pages(current, mm, ea & PAGE_MASK, npages, 1, 0, pages,
+			     NULL);
+	if (ret != npages) {
+		for (i = 0; i < ret; i++)
+			put_page(pages[i]);
+		up_read(&mm->mmap_sem);
+		/* The first page that could not be pinned. */
+		fault_addr = ret > 0 ? (ea & PAGE_MASK) + PAGE_SIZE : ea;
+		emu_sigsegv(fault_addr);
+		return -EFAULT;
+	}
+
+	/*
+	 * This is a uniprocessor and we do not sleep from here until
+	 * preempt_enable(), and the access through the kernel mapping of
+	 * the pinned pages cannot fault: nothing else can access the
+	 * operand meanwhile, so the read-modify-write is atomic.
+	 */
+	preempt_disable();
+	for (i = 0; i < npages; i++)
+		map[i] = kmap_atomic(pages[i]);
+
+	memcpy(&val, map[0] + off, len0);
+	if (len1)
+		memcpy((char *)&val + len0, map[1], len1);
+
+	write = op(regs, insn, &val);
+	if (write) {
+		memcpy(map[0] + off, &val, len0);
+		if (len1)
+			memcpy(map[1], (char *)&val + len0, len1);
+	}
+
+	for (i = npages - 1; i >= 0; i--)
+		kunmap_atomic(map[i]);
+	preempt_enable();
+
+	for (i = 0; i < npages; i++) {
+		if (write)
+			set_page_dirty_lock(pages[i]);
+		put_page(pages[i]);
+	}
+	up_read(&mm->mmap_sem);
+	return 0;
+}
+
+/*
  * Read-modify-write of the rm operand. Returns 0, or -EFAULT after
  * raising SIGSEGV.
  */
 static int emu_rmw(struct pt_regs *regs, const struct i486_insn *insn,
 		   emu_op_t op)
 {
-	unsigned long ea, val;
+	unsigned long val;
 
-	if (!insn->is_mem) {
-		val = emu_get_reg(regs, insn->rm, insn->size);
-		if (op(regs, insn, &val))
-			emu_set_reg(regs, insn->rm, insn->size, val);
-		return 0;
-	}
+	if (insn->is_mem)
+		return emu_rmw_mem(regs, insn, op);
 
-	ea = emu_ea(regs, insn);
-	if (get_user(val, (unsigned long __user *)ea))
-		goto fault;
-	if (op(regs, insn, &val) && put_user(val, (unsigned long __user *)ea))
-		goto fault;
+	val = emu_get_reg(regs, insn->rm, insn->size);
+	if (op(regs, insn, &val))
+		emu_set_reg(regs, insn->rm, insn->size, val);
 	return 0;
-
-fault:
-	emu_sigsegv(ea);
-	return -EFAULT;
 }
 
 /* cmpxchg r/m, r: if (acc == r/m) r/m = r, ZF = 1; else acc = r/m, ZF = 0 */
