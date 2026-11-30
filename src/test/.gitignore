@@ -6,3 +6,4 @@ bswap
 memsafe
 hintnop
 singlestep
+kmsg
