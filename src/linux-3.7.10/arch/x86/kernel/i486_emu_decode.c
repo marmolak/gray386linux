@@ -156,7 +156,7 @@ int i486_emu_decode(const unsigned char *buf, int avail,
 		break;
 
 	case 0xc8: case 0xc9: case 0xca: case 0xcb:
-	case 0xce: case 0xcf:
+	case 0xcc: case 0xcd: case 0xce: case 0xcf:
 		insn->op = I486_OP_BSWAP;
 		insn->reg = b & 7;
 		break;
