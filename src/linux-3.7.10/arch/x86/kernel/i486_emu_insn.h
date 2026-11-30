@@ -15,7 +15,7 @@ enum i486_op {
 	I486_OP_CMPXCHG,	/* 0f b0 /r, 0f b1 /r */
 	I486_OP_XADD,		/* 0f c0 /r, 0f c1 /r */
 	I486_OP_BSWAP,		/* 0f c8+r */
-	I486_OP_NOP,		/* endbr32: f3 0f 1e fb */
+	I486_OP_NOP,		/* hint NOPs: 0f 18 /r .. 0f 1f /r */
 };
 
 /* Prefixes seen in front of the opcode. */

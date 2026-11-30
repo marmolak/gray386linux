@@ -168,14 +168,16 @@ int i486_emu_decode(const unsigned char *buf, int avail,
 		insn->reg = b & 7;
 		break;
 
-	case 0x1e:
-		/* endbr32 (f3 0f 1e fb): CET indirect branch target marker. */
-		ret = next_byte(&d, &b);
-		if (ret)
-			return ret;
-		if (insn->prefixes != I486_PFX_REP || b != 0xfb)
-			return -EOPNOTSUPP;
+	case 0x18: case 0x19: case 0x1a: case 0x1b:
+	case 0x1c: case 0x1d: case 0x1e: case 0x1f:
+		/*
+		 * Hint NOPs (P6+): multi-byte nopl/nopw, prefetch, and the CET
+		 * instructions that are NOPs without CET (endbr32, endbr64,
+		 * rdssp). The ModRM operand is decoded for the length only,
+		 * memory is not accessed.
+		 */
 		insn->op = I486_OP_NOP;
+		ret = decode_modrm(&d, insn);
 		break;
 
 	default:

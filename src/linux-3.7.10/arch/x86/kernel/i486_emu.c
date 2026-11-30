@@ -2,8 +2,9 @@
  * Emulation of i486 instructions for user space on an i386.
  *
  * The i386 raises #UD for cmpxchg, xadd and bswap, which current
- * compilers and C libraries use freely, and for endbr32, which CET
- * enabled toolchains put at every indirect branch target.
+ * compilers and C libraries use freely, and for the hint NOPs, such as
+ * the endbr32 CET enabled toolchains put at every indirect branch
+ * target, or the multi-byte nopl used for code alignment.
  * do_invalid_op() hands such traps from flat 32-bit user mode to
  * i486_emu_handle(), which decodes the instruction and emulates it.
  */
@@ -377,6 +378,9 @@ int i486_emu_handle(struct pt_regs *regs)
 
 	switch (insn.op) {
 	case I486_OP_NOP:
+		/* lock on a NOP raises #UD. */
+		if (insn.prefixes & I486_PFX_LOCK)
+			return 0;
 		break;
 
 	case I486_OP_CMPXCHG:
