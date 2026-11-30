@@ -218,26 +218,30 @@ DO_ERROR(X86_TRAP_BR, SIGSEGV, "bounds", bounds)
 dotraplinkage void do_invalid_op(struct pt_regs *regs, long error_code)
 {
 	siginfo_t info;
-	int ret;
 
 	info.si_signo = SIGILL;
 	info.si_errno = 0;
 	info.si_code = ILL_ILLOPN;
 	info.si_addr = (void __user *)regs->ip;
 
-	ret = parse_emu_instruction(regs);
-	if (ret > 0) {
-		return;
-	}
-
 	exception_enter(regs);
 	if (notify_die(DIE_TRAP, "invalid opcode", regs, error_code,
-			X86_TRAP_UD, SIGILL) == NOTIFY_STOP) {
-		exception_exit(regs);
-		return;
-	}
+			X86_TRAP_UD, SIGILL) == NOTIFY_STOP)
+		goto exit;
 	conditional_sti(regs);
+
+	/*
+	 * Emulate i486 instructions only for flat 32-bit protected mode
+	 * user code: never for the kernel itself (BUG() is ud2), vm86 mode
+	 * (regs->ip is not a linear address there) or a non-default code
+	 * segment (its base need not be 0).
+	 */
+	if (!v8086_mode(regs) && user_mode(regs) &&
+	    regs->cs == __USER_CS && parse_emu_instruction(regs) > 0)
+		goto exit;
+
 	do_trap(X86_TRAP_UD, SIGILL, "invalid opcode", regs, error_code, &info);
+exit:
 	exception_exit(regs);
 }
 DO_ERROR(X86_TRAP_OLD_MF, SIGFPE, "coprocessor segment overrun",

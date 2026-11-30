@@ -5,6 +5,14 @@
 #include <linux/errno.h>
 #include <asm/barrier.h>
 
+/*
+ * Atomicity of the emulated locked instructions relies on there being
+ * only one CPU: nothing else can touch user memory while we hold it.
+ */
+#ifdef CONFIG_SMP
+#error "i486 instruction emulation does not support SMP"
+#endif
+
 /* modrm bits */
 #define MODRM_REG(b)    ( ( ( b ) >> 3 ) & 7 )
 #define MODRM_NNN(b)    ( ( ( b ) >> 3 ) & 7 )
