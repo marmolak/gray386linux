@@ -237,7 +237,7 @@ dotraplinkage void do_invalid_op(struct pt_regs *regs, long error_code)
 	 * segment (its base need not be 0).
 	 */
 	if (!v8086_mode(regs) && user_mode(regs) &&
-	    regs->cs == __USER_CS && parse_emu_instruction(regs) > 0)
+	    regs->cs == __USER_CS && i486_emu_handle(regs) > 0)
 		goto exit;
 
 	do_trap(X86_TRAP_UD, SIGILL, "invalid opcode", regs, error_code, &info);

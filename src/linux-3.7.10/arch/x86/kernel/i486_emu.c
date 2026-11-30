@@ -1,9 +1,22 @@
-#include <asm/i486_emu.h>
+/*
+ * Emulation of i486 instructions for user space on an i386.
+ *
+ * The i386 raises #UD for cmpxchg, xadd and bswap, which current
+ * compilers and C libraries use freely, and for endbr32, which CET
+ * enabled toolchains put at every indirect branch target.
+ * do_invalid_op() hands such traps from flat 32-bit user mode to
+ * i486_emu_handle(), which decodes the instruction and emulates it.
+ */
+#include <linux/kernel.h>
+#include <linux/sched.h>
+#include <linux/mm.h>
+#include <linux/signal.h>
+#include <linux/stddef.h>
+#include <linux/swab.h>
 #include <linux/uaccess.h>
-#include <linux/irqflags.h>
-#include <linux/printk.h>
-#include <linux/errno.h>
-#include <asm/barrier.h>
+#include <asm/i486_emu.h>
+#include <asm/processor-flags.h>
+#include "i486_emu_insn.h"
 
 /*
  * Atomicity of the emulated locked instructions relies on there being
@@ -13,402 +26,224 @@
 #error "i486 instruction emulation does not support SMP"
 #endif
 
-/* modrm bits */
-#define MODRM_REG(b)    ( ( ( b ) >> 3 ) & 7 )
-#define MODRM_NNN(b)    ( ( ( b ) >> 3 ) & 7 )
-#define MODRM_MOD(b)    ( ( ( b ) >> 6 ) & 3 )
-#define MODRM_RM(b)     ( ( b ) & 7 )
+#define EMU_ARITH_FLAGS	(X86_EFLAGS_CF | X86_EFLAGS_PF | X86_EFLAGS_AF | \
+			 X86_EFLAGS_ZF | X86_EFLAGS_SF | X86_EFLAGS_OF)
 
-struct parser_state {
-    unsigned long *inst_src;
-    unsigned long *inst_dest;
-    struct pt_regs *regs;
-    u32 orig_ip;
-    u32 insts;
-    u32 insts2;
-    unsigned int regs_only;
-    unsigned int lock_prefix;
+static const unsigned int emu_reg_offset[8] = {
+	[I486_REG_AX] = offsetof(struct pt_regs, ax),
+	[I486_REG_CX] = offsetof(struct pt_regs, cx),
+	[I486_REG_DX] = offsetof(struct pt_regs, dx),
+	[I486_REG_BX] = offsetof(struct pt_regs, bx),
+	[I486_REG_SP] = offsetof(struct pt_regs, sp),
+	[I486_REG_BP] = offsetof(struct pt_regs, bp),
+	[I486_REG_SI] = offsetof(struct pt_regs, si),
+	[I486_REG_DI] = offsetof(struct pt_regs, di),
 };
 
-static inline int parse_reg(struct pt_regs *regs, unsigned long reg, unsigned long **inst_src)
+static unsigned long *emu_reg32(struct pt_regs *regs, int reg)
 {
-    switch (reg) {
-        case 0: {
-            *inst_src = &regs->ax;
-            break;
-        }
-        case 1: {
-            *inst_src = &regs->cx;
-            break;
-        }
-        case 2: {
-            *inst_src = &regs->dx;
-            break;
-        }
-        case 3: {
-            *inst_src = &regs->bx;
-            break;
-        }
-        case 4: {
-            *inst_src = &regs->sp;
-            break;
-        }
-        case 5: {
-            *inst_src = &regs->bp;
-            break;
-        }
-        case 6: {
-            *inst_src = &regs->si;
-            break;
-        }
-        case 7: {
-            *inst_src = &regs->di;
-            break;
-        }
-        default:
-            return -EOPNOTSUPP;
-    }
-
-    return 1;
+	return (unsigned long *)((char *)regs + emu_reg_offset[reg]);
 }
 
-static inline int parse_modrm_register(struct parser_state *pstate)
+static unsigned long emu_get_reg(struct pt_regs *regs, int reg, int size)
 {
-    int ret;
-    unsigned long mod;
-    unsigned long rm;
-    unsigned long reg;
-    unsigned long inst_size;
-
-    mod = MODRM_MOD(pstate->insts);
-    rm = MODRM_RM(pstate->insts);
-    reg = MODRM_REG(pstate->insts);
-
-    /* src part */
-    ret = parse_reg(pstate->regs, reg, &(pstate->inst_src));
-    if (ret < 0) {
-        return -EOPNOTSUPP;
-    }
-
-    if (mod == 0x3) {
-        /* In case where src and dest are regs, then rm and reg are same from parser point of view. */
-        ret = parse_reg(pstate->regs, rm, &(pstate->inst_dest));
-        if (ret < 0) {
-            return -EOPNOTSUPP;
-        }
-
-        pstate->regs_only = 1;
-        pstate->regs->ip += 1;
-
-        return 1;
-    }
-    pstate->regs_only = 0;
-
-    /* RM part - add offsets in next part.  */
-    switch (rm) {
-    case 0x0: {
-        pstate->inst_dest = &pstate->regs->ax;
-        break;
-    }
-    case 0x1: {
-        pstate->inst_dest = &pstate->regs->cx;
-        break;
-    }
-    case 0x2: {
-        pstate->inst_dest = &pstate->regs->dx;
-        break;
-    }
-    case 0x3: {
-        pstate->inst_dest = &pstate->regs->bx;
-        break;
-    }
-    /* 0x4 is for SIP which is not supported for now. */
-    case 0x5: {
-        /* Not supported by all combinations. */
-        pstate->inst_dest = &pstate->regs->bp;
-        break;
-    }
-    case 0x6: {
-        pstate->inst_dest = &pstate->regs->si;
-        break;
-    }
-    case 0x7: {
-        pstate->inst_dest = &pstate->regs->di;
-        break;
-    }
-    default:
-        return -EOPNOTSUPP;
-    }
-
-    pstate->insts >>= 8;
-    pstate->regs->ip += 1;
-    inst_size = pstate->regs->ip - pstate->orig_ip;
-
-    switch (mod) {
-    case 0x0: {
-        if (rm != 0x5) {
-            /* Need to get 32-bit address only in one case when mod = 0x0 and rm = 0x5. */
-            return 1;
-        }
-
-        pstate->regs->ip += (4 - inst_size);
-
-        /* Last byte after parsing instruction without lock prefix. */
-        if (inst_size < 4) {
-            pstate->regs->ip += 3;
-            pstate->insts = (pstate->insts) | (pstate->insts2 << 8);
-        } else {
-            pstate->regs->ip += 4;
-            pstate->insts = pstate->insts2;
-        }
-
-        /* Example:
-            f0 0f b1 15 24 d2 0c 08 lock cmpxchg DWORD PTR ds:0x80cd224,edx
-        */
-        pstate->inst_dest = (unsigned long *)(pstate->insts);
-        break;
-    }
-    case 0x1: {
-        if (inst_size == 4) {
-            pstate->insts = pstate->insts2;
-        }
-
-        pstate->regs->ip += 1;
-        pstate->inst_dest = (unsigned long *)((unsigned long)(*(pstate->inst_dest)) + (pstate->insts & 0xff));
-        break;
-    }
-    case 0x2: {
-        pstate->regs->ip += (4 - inst_size);
-
-        if (inst_size < 4) {
-            pstate->regs->ip += 3;
-            pstate->insts = (pstate->insts) | (pstate->insts2 << 8);
-        } else {
-            pstate->regs->ip += 4;
-            pstate->insts = pstate->insts2;
-        }
-
-        pstate->inst_dest = (unsigned long *)((*(pstate->inst_dest)) + pstate->insts);
-        break;
-    }
-    default:
-        return -EOPNOTSUPP;
-    }
-
-    return 1;
+	return *emu_reg32(regs, reg);
 }
 
-static inline int parse_emu_cmpxchg(struct parser_state *pstate)
+static void emu_set_reg(struct pt_regs *regs, int reg, int size,
+			unsigned long val)
 {
-    int ret;
+	*emu_reg32(regs, reg) = val;
+}
 
-    ret = parse_modrm_register(pstate);
-    if (ret < 0) {
-        return -EOPNOTSUPP;
-    }
+static void emu_set_arith_flags(struct pt_regs *regs, unsigned long flags)
+{
+	regs->flags = (regs->flags & ~EMU_ARITH_FLAGS) |
+		      (flags & EMU_ARITH_FLAGS);
+}
 
-    if (pstate->regs_only == 0 && !access_ok(VERIFY_WRITE, (unsigned long __user *)(pstate->inst_dest), sizeof(*(pstate->inst_dest)))) {
-        printk("Check for write to user memory failed. Doing default trap.\n"
-            "Address:%lx reg_dest:%lx reg_src:%lx\n",
-            (unsigned long) pstate->inst_dest,
-            (unsigned long) pstate->inst_dest,
-            (unsigned long) pstate->inst_src);
+/* *res = a + b, returns the resulting EFLAGS. */
+static unsigned long emu_add(unsigned long a, unsigned long b,
+			     unsigned long *res, int size)
+{
+	unsigned long flags;
 
-        return -ENOMEM;
-    }
+	asm("addl %2, %0\n\t"
+	    "pushfl\n\t"
+	    "popl %1"
+	    : "+r" (a), "=r" (flags)
+	    : "r" (b)
+	    : "cc");
+	*res = a;
+	return flags;
+}
 
-    if (pstate->regs->ax == *(pstate->inst_dest)) {
-		pstate->regs->flags |= X86_EFLAGS_ZF;
-        *(pstate->inst_dest) = *(pstate->inst_src);
-	} else {
-		pstate->regs->flags &= ~X86_EFLAGS_ZF;
-		pstate->regs->ax = *(pstate->inst_dest);
+static unsigned long emu_ea(struct pt_regs *regs, const struct i486_insn *insn)
+{
+	unsigned long ea = (unsigned long)insn->disp;
+
+	if (insn->base != I486_REG_NONE)
+		ea += *emu_reg32(regs, insn->base);
+	if (insn->index != I486_REG_NONE)
+		ea += *emu_reg32(regs, insn->index) << insn->scale;
+	return ea;
+}
+
+/* Raise SIGSEGV for addr like a page fault in user mode would. */
+static void emu_sigsegv(unsigned long addr)
+{
+	struct mm_struct *mm = current->mm;
+	struct vm_area_struct *vma;
+	siginfo_t info;
+	int code = SEGV_MAPERR;
+
+	down_read(&mm->mmap_sem);
+	vma = find_vma(mm, addr);
+	if (vma && vma->vm_start <= addr)
+		code = SEGV_ACCERR;
+	up_read(&mm->mmap_sem);
+
+	info.si_signo = SIGSEGV;
+	info.si_errno = 0;
+	info.si_code = code;
+	info.si_addr = (void __user *)addr;
+	force_sig_info(SIGSEGV, &info, current);
+}
+
+/* Fetch up to I486_INSN_MAX_LEN bytes at ip, returns how many we got. */
+static int emu_fetch(unsigned long ip, unsigned char *buf)
+{
+	int n;
+
+	for (n = 0; n < I486_INSN_MAX_LEN; n++)
+		if (get_user(buf[n], (unsigned char __user *)(ip + n)))
+			break;
+	return n;
+}
+
+/*
+ * Operation on the rm (destination) operand. Gets its value in *dest
+ * and returns true when *dest is to be written back.
+ */
+typedef bool (*emu_op_t)(struct pt_regs *regs, const struct i486_insn *insn,
+			 unsigned long *dest);
+
+/*
+ * Read-modify-write of the rm operand. Returns 0, or -EFAULT after
+ * raising SIGSEGV.
+ */
+static int emu_rmw(struct pt_regs *regs, const struct i486_insn *insn,
+		   emu_op_t op)
+{
+	unsigned long ea, val;
+
+	if (!insn->is_mem) {
+		val = emu_get_reg(regs, insn->rm, insn->size);
+		if (op(regs, insn, &val))
+			emu_set_reg(regs, insn->rm, insn->size, val);
+		return 0;
 	}
 
-    return 1;
+	ea = emu_ea(regs, insn);
+	if (get_user(val, (unsigned long __user *)ea))
+		goto fault;
+	if (op(regs, insn, &val) && put_user(val, (unsigned long __user *)ea))
+		goto fault;
+	return 0;
+
+fault:
+	emu_sigsegv(ea);
+	return -EFAULT;
 }
 
-static inline int parse_emu_xadd(struct parser_state *pstate)
+/* cmpxchg r/m, r: if (acc == r/m) r/m = r, ZF = 1; else acc = r/m, ZF = 0 */
+static bool emu_cmpxchg(struct pt_regs *regs, const struct i486_insn *insn,
+			unsigned long *dest)
 {
-    int ret;
-    unsigned long dest;
-    unsigned long result_dest;
-    unsigned long flags;
-    unsigned long src;
+	unsigned long acc = emu_get_reg(regs, I486_REG_AX, insn->size);
 
-    ret = parse_modrm_register(pstate);
-    if (ret < 0) {
-        return -EOPNOTSUPP;
-    }
+	if (acc == *dest) {
+		regs->flags |= X86_EFLAGS_ZF;
+		*dest = emu_get_reg(regs, insn->reg, insn->size);
+		return true;
+	}
 
-    if (pstate->regs_only == 0 && !access_ok(VERIFY_WRITE, (unsigned long __user *)(pstate->inst_dest), sizeof(*(pstate->inst_dest)))) {
-        printk("Check for write to user memory failed. Doing default trap.\n"
-            "Address:%lx reg_dest:%lx reg_src:%lx\n",
-            (unsigned long) pstate->inst_dest,
-            (unsigned long) pstate->inst_dest,
-            (unsigned long) pstate->inst_src);
-
-        return -ENOMEM;
-    }
-
-    flags = pstate->regs->flags;
-
-    if (pstate->regs_only == 0) {
-        /* TODO: can sleep! */
-        get_user(result_dest, (unsigned long __user *)pstate->inst_dest);
-        dest = result_dest;
-    } else {
-        /* Register. */
-        result_dest = dest = *(pstate->inst_dest);
-    }
-
-    src = *(pstate->inst_src);
-    
-    /* Flags: CF, PF, AF, SF, ZF, and OF */
-    __asm__ volatile (
-            "addl %2, %3\n\t"
-            "pushfl\n\t"
-            "popl %1\n\t"
-        : "=r" (result_dest), "=m" (flags)
-        : "r" (dest), "0" (src)
-        : "cc"
-    );
-
-    /* Destroy first. */
-    pstate->regs->flags &= ~(X86_EFLAGS_CF | X86_EFLAGS_PF | X86_EFLAGS_SF | X86_EFLAGS_ZF | X86_EFLAGS_OF | X86_EFLAGS_AF);
-    /* Get only interesting flags. */
-    flags &= (X86_EFLAGS_CF | X86_EFLAGS_PF | X86_EFLAGS_SF | X86_EFLAGS_ZF | X86_EFLAGS_OF | X86_EFLAGS_AF);
-    /* Add flags if needed. */
-    pstate->regs->flags |= flags;
-
-    /* SRC is always register in case of xadd */
-    *(pstate->inst_src) = *(pstate->inst_dest);
-    if (pstate->regs_only == 0) {
-        /* TODO: check if destination is register or not */
-        put_user(result_dest, (unsigned long __user *)pstate->inst_dest);
-    } else {
-        *(pstate->inst_dest) = result_dest;
-    }
-
-    return 1;
+	regs->flags &= ~X86_EFLAGS_ZF;
+	emu_set_reg(regs, I486_REG_AX, insn->size, *dest);
+	return false;
 }
 
-static inline int parse_emu_bswap(struct parser_state *pstate)
+/* xadd r/m, r: tmp = r + r/m; r = r/m; r/m = tmp */
+static bool emu_xadd(struct pt_regs *regs, const struct i486_insn *insn,
+		     unsigned long *dest)
 {
-    int ret;
-    unsigned long reg;
+	unsigned long src = emu_get_reg(regs, insn->reg, insn->size);
+	unsigned long sum, flags;
 
-    if (unlikely(pstate->lock_prefix == 1)) {
-        return -EOPNOTSUPP;
-    }
-
-    reg = MODRM_RM(pstate->insts);
-
-    ret = parse_reg(pstate->regs, reg, &(pstate->inst_dest));
-    if (ret < 0) {
-        return -EOPNOTSUPP;
-    }
-    pstate->regs->ip += 1;
-
-    *(pstate->inst_dest) =
-        ((*(pstate->inst_dest) & 0x000000FFUL) << 24) |
-        ((*(pstate->inst_dest) & 0x0000FF00UL) <<  8) |
-        ((*(pstate->inst_dest) & 0x00FF0000UL) >>  8) |
-        ((*(pstate->inst_dest) & 0xFF000000UL) >> 24);
-
-    return 1;
+	flags = emu_add(src, *dest, &sum, insn->size);
+	emu_set_arith_flags(regs, flags);
+	/* r is written first, so that xadd %reg, %reg leaves the sum. */
+	emu_set_reg(regs, insn->reg, insn->size, *dest);
+	*dest = sum;
+	return true;
 }
 
-int parse_emu_instruction(struct pt_regs *regs)
+/*
+ * Returns 1 when the trap was handled: the instruction was emulated or
+ * a signal was raised for it. Returns 0 to let the caller raise SIGILL.
+ */
+int i486_emu_handle(struct pt_regs *regs)
 {
-    int ret;
-    unsigned long flags;
-    struct parser_state pstate;
+	unsigned char buf[I486_INSN_MAX_LEN];
+	struct i486_insn insn;
+	struct pt_regs saved;
+	unsigned long *reg;
+	int avail, ret;
 
-    if (get_user(pstate.insts, (unsigned long __user *)(regs->ip)) == -EFAULT)
-    {
-		printk("Unable to get instructions to handle. Part one.");
-		return -ENOMEM;
-    }
-    if (get_user(pstate.insts2, (unsigned long __user *)((regs->ip) + sizeof(pstate.insts))) == -EFAULT)
-    {
-		printk("Unable to get instructions to handle. Part two.");
-		return -ENOMEM;
-    }
+	avail = emu_fetch(regs->ip, buf);
+	ret = i486_emu_decode(buf, avail, &insn);
+	if (ret == -EFAULT) {
+		emu_sigsegv(regs->ip + avail);
+		return 1;
+	}
+	if (ret)
+		return 0;
 
-	local_irq_save(flags);
+	/* Keep the registers intact when the instruction faults. */
+	saved = *regs;
 
-    /* Quick and dirty hack to skip endbr32. */
-    if (pstate.insts == 0xfb1e0ff3u)
-    {
-        instruction_pointer_set(regs, regs->ip + sizeof(pstate.insts));
-        ret = 1;
-        goto end;
-    }
+	switch (insn.op) {
+	case I486_OP_NOP:
+		break;
 
-    pstate.regs = regs;
-    pstate.orig_ip = regs->ip;
-    /* Skip lock prefix if present. */
-	if ((pstate.insts & 0xff) == 0xf0) {
-		pstate.insts >>= 8;
-        regs->ip += 1;
-        pstate.lock_prefix = 1;
-	} else {
-        pstate.lock_prefix = 0;
-    }
+	case I486_OP_CMPXCHG:
+		if (insn.prefixes & ~I486_PFX_LOCK)
+			return 0;
+		ret = emu_rmw(regs, &insn, emu_cmpxchg);
+		break;
 
-    /* For now, just check for instructions started with 0f. */
-    if ((pstate.insts & 0xff) != 0x0f)
-    {
-        ret = -EOPNOTSUPP;
-        goto end;
-    }
-    pstate.insts >>= 8;
-    regs->ip += 1;
+	case I486_OP_XADD:
+		if (insn.prefixes & ~I486_PFX_LOCK)
+			return 0;
+		ret = emu_rmw(regs, &insn, emu_xadd);
+		break;
 
-    /* Check for operation. */
-    switch (pstate.insts & 0xff) {
+	case I486_OP_BSWAP:
+		if (insn.prefixes)
+			return 0;
+		reg = emu_reg32(regs, insn.reg);
+		*reg = swab32(*reg);
+		break;
 
-    /* cmpxchg */
-    case 0xb1: {
-        regs->ip += 1;
-        pstate.insts >>= 8;
-        ret = parse_emu_cmpxchg(&pstate);
-        break;
-    }
+	default:
+		return 0;
+	}
 
-    /* xadd */
-    case 0xc1: {
-        regs->ip += 1;
-        pstate.insts >>= 8;
-        ret = parse_emu_xadd(&pstate);
-        break;
-    }
+	if (ret) {
+		*regs = saved;
+		return 1;
+	}
 
-    /* bswap - yes, there can be more elegant way. */
-    case 0xc8:
-    case 0xc9:
-    case 0xca:
-    case 0xcb:
-    case 0xce:
-    case 0xcf:
-    {
-        ret = parse_emu_bswap(&pstate);
-        break;
-    }
-
-    default: {
-        ret = -EOPNOTSUPP;
-        goto end;
-    }
-
-    } /* end switch */
-
-end:
-    if (ret < 0) {
-        /* Rollback in case of fail. */
-        regs->ip = pstate.orig_ip;
-    }
-     local_irq_restore(flags);
-    return ret;
+	regs->ip += insn.len;
+	return 1;
 }

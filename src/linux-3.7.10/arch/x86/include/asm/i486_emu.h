@@ -5,7 +5,7 @@
 
 #include <linux/ptrace.h>
 
-extern int parse_emu_instruction(struct pt_regs *regs);
+extern int i486_emu_handle(struct pt_regs *regs);
 
 #endif /* __ASSEMBLY__ */
 
