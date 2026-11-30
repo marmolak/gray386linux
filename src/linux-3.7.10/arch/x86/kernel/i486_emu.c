@@ -16,8 +16,10 @@
 #include <linux/string.h>
 #include <linux/swab.h>
 #include <linux/uaccess.h>
+#include <asm/debugreg.h>
 #include <asm/i486_emu.h>
 #include <asm/processor-flags.h>
+#include <asm/ptrace.h>
 #include "i486_emu_insn.h"
 
 /*
@@ -412,5 +414,16 @@ int i486_emu_handle(struct pt_regs *regs)
 	}
 
 	regs->ip += insn.len;
+
+	/*
+	 * With the trap flag set the CPU raises a single-step #DB after
+	 * each instruction, which the #UD of this one prevented. Raise it
+	 * here, so that a debugger single-stepping over an emulated
+	 * instruction stops right after it.
+	 */
+	if (regs->flags & X86_EFLAGS_TF) {
+		current->thread.debugreg6 |= DR_STEP;
+		send_sigtrap(current, regs, 0, TRAP_TRACE);
+	}
 	return 1;
 }
