@@ -32,6 +32,42 @@ TEST_DEFINE_BSWAP32(di, +D)
              TEST_VAL2_RES);                                            \
 } while (0)
 
+/* ebp may be used as an ordinary register (-fomit-frame-pointer). */
+static unsigned long test_bswap32_bp(unsigned long val)
+{
+    unsigned long out;
+
+    __asm__ volatile (
+        "pushl %%ebp\n\t"
+        "movl %1, %%ebp\n\t"
+        "bswap %%ebp\n\t"
+        "movl %%ebp, %0\n\t"
+        "popl %%ebp\n\t"
+        : "=c" (out)
+        : "a" (val)
+        : "memory");
+    return out;
+}
+
+/* bswap %esp, read the result and swap it back right away. */
+static void test_bswap32_sp(void)
+{
+    unsigned long before, swapped, after;
+
+    __asm__ volatile (
+        "movl %%esp, %0\n\t"
+        "bswap %%esp\n\t"
+        "movl %%esp, %1\n\t"
+        "bswap %%esp\n\t"
+        "movl %%esp, %2\n\t"
+        : "=&a" (before), "=&c" (swapped), "=&d" (after)
+        :
+        : "memory");
+
+    CHECK_EQ("bswap %esp", swapped, __builtin_bswap32(before));
+    CHECK_EQ("bswap %esp twice restores it", after, before);
+}
+
 int main(int argc, char **argv)
 {
     (void) argc;
@@ -43,6 +79,8 @@ int main(int argc, char **argv)
     TEST_BSWAP32(dx);
     TEST_BSWAP32(si);
     TEST_BSWAP32(di);
+    TEST_BSWAP32(bp);
+    test_bswap32_sp();
 
     return emu_test_done("bswap");
 }
