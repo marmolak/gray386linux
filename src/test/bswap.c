@@ -1,5 +1,4 @@
-#include <stdio.h>
-#include <stdlib.h>
+#include "emu_test.h"
 
 #define TEST_DEFINE_BSWAP32(W, DEST)                            \
 static unsigned long test_bswap32_##W(unsigned long val)        \
@@ -8,7 +7,7 @@ static unsigned long test_bswap32_##W(unsigned long val)        \
         "bswap %0\n\t"                                          \
         : #DEST (val)                                           \
         : /* no input */                                        \
-        : /* no clobbing */                                     \
+        : /* no clobbering */                                   \
     );                                                          \
     return val;                                                 \
 }
@@ -19,56 +18,31 @@ static unsigned long test_bswap32_##W(unsigned long val)        \
 #define TEST_VAL2       0xDEADBEEFUL
 #define TEST_VAL2_RES   0xEFBEADDEUL
 
-TEST_DEFINE_BSWAP32(ax, +a);
-TEST_DEFINE_BSWAP32(bx, +b);
-TEST_DEFINE_BSWAP32(cx, +c);
-TEST_DEFINE_BSWAP32(dx, +d);
-TEST_DEFINE_BSWAP32(si, +S);
-TEST_DEFINE_BSWAP32(di, +D);
+TEST_DEFINE_BSWAP32(ax, +a)
+TEST_DEFINE_BSWAP32(bx, +b)
+TEST_DEFINE_BSWAP32(cx, +c)
+TEST_DEFINE_BSWAP32(dx, +d)
+TEST_DEFINE_BSWAP32(si, +S)
+TEST_DEFINE_BSWAP32(di, +D)
 
+#define TEST_BSWAP32(W) do {                                            \
+    CHECK_EQ("bswap %e" #W " val1", test_bswap32_##W(TEST_VAL1),        \
+             TEST_VAL1_RES);                                            \
+    CHECK_EQ("bswap %e" #W " val2", test_bswap32_##W(TEST_VAL2),        \
+             TEST_VAL2_RES);                                            \
+} while (0)
 
 int main(int argc, char **argv)
 {
-    volatile unsigned long val;
-
     (void) argc;
     (void) argv;
 
-    val = test_bswap32_ax(TEST_VAL1);
-    printf("%s!\n", val == TEST_VAL1_RES ? "PASS" : "FAIL");
+    TEST_BSWAP32(ax);
+    TEST_BSWAP32(bx);
+    TEST_BSWAP32(cx);
+    TEST_BSWAP32(dx);
+    TEST_BSWAP32(si);
+    TEST_BSWAP32(di);
 
-    val = test_bswap32_ax(TEST_VAL2);
-    printf("%s!\n", val == TEST_VAL2_RES ? "PASS" : "FAIL");
-
-    val = test_bswap32_bx(TEST_VAL1);
-    printf("%s!\n", val == TEST_VAL1_RES ? "PASS" : "FAIL");
-
-    val = test_bswap32_bx(TEST_VAL2);
-    printf("%s!\n", val == TEST_VAL2_RES ? "PASS" : "FAIL");
-
-    val = test_bswap32_cx(TEST_VAL1);
-    printf("%s!\n", val == TEST_VAL1_RES ? "PASS" : "FAIL");
-
-    val = test_bswap32_cx(TEST_VAL2);
-    printf("%s!\n", val == TEST_VAL2_RES ? "PASS" : "FAIL");
-
-    val = test_bswap32_dx(TEST_VAL1);
-    printf("%s!\n", val == TEST_VAL1_RES ? "PASS" : "FAIL");
-
-    val = test_bswap32_dx(TEST_VAL2);
-    printf("%s!\n", val == TEST_VAL2_RES ? "PASS" : "FAIL");
-
-    val = test_bswap32_si(TEST_VAL1);
-    printf("%s!\n", val == TEST_VAL1_RES ? "PASS" : "FAIL");
-
-    val = test_bswap32_si(TEST_VAL2);
-    printf("%s!\n", val == TEST_VAL2_RES ? "PASS" : "FAIL");
-
-    val = test_bswap32_di(TEST_VAL1);
-    printf("%s!\n", val == TEST_VAL1_RES ? "PASS" : "FAIL");
-
-    val = test_bswap32_di(TEST_VAL2);
-    printf("%s!\n", val == TEST_VAL2_RES ? "PASS" : "FAIL");
-
-    return EXIT_SUCCESS;
+    return emu_test_done("bswap");
 }

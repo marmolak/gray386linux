@@ -1,7 +1,6 @@
-#include <stdio.h>
-#include <stdlib.h>
+#include "emu_test.h"
 
-static void call_endbr32(void)\
+static void call_endbr32(void)
 {
     __asm__ volatile ("endbr32");
 }
@@ -12,8 +11,8 @@ int main(int argc, char **argv)
     (void) argv;
 
     call_endbr32();
-    /* Killed process othervise. */
-    printf("PASS!\n");
+    /* Killed by SIGILL otherwise. */
+    CHECK("endbr32 skipped", 1);
 
-    return EXIT_SUCCESS;
+    return emu_test_done("endbr32");
 }

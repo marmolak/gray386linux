@@ -1,0 +1,4 @@
+# Test binaries.
+xadd
+endbr32
+bswap

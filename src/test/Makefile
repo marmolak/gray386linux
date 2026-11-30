@@ -1,4 +1,32 @@
-CC=../gray386/bin/musl-gcc
-CFLAGS:=-Wall -static -mno-red-zone -m32 -march=i386 -mtune=i386 -fno-stack-protector -fomit-frame-pointer -mno-mmx -mno-sse -fno-pic -std=c11 -ggdb3
-.PHONY: all
-all: xadd endbr32 bswap
+# Tests of the i486 instruction emulator (arch/x86/kernel/i486_emu*.c).
+#
+# The emulator only runs on a CPU without these instructions: a real
+# i386, or e.g. Bochs built with --enable-cpu-level=3. On anything newer
+# (including QEMU -cpu 486) the tests run natively, which checks the
+# tests themselves but not the emulator. See README.md.
+
+CC = ../gray386/bin/musl-gcc
+CFLAGS := -Wall -static -m32 -march=i386 -mtune=i386 -fno-stack-protector \
+	-fomit-frame-pointer -mno-mmx -mno-sse -fno-pic -std=gnu11 -ggdb3
+
+TESTS = xadd endbr32 bswap
+
+# Tests are copied here to end up in the initramfs.
+INSTALL_DIR = ../gray386/_install/test
+
+.PHONY: all check install clean
+
+all: $(TESTS)
+
+%: %.c emu_test.h
+	$(CC) $(CFLAGS) -o $@ $<
+
+check: all
+	./run_all.sh $(TESTS)
+
+install: all
+	mkdir -p $(INSTALL_DIR)
+	cp $(TESTS) run_all.sh $(INSTALL_DIR)/
+
+clean:
+	rm -f $(TESTS)
