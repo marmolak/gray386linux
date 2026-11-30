@@ -142,14 +142,21 @@ int i486_emu_decode(const unsigned char *buf, int avail,
 	if (ret)
 		return ret;
 	insn->opcode = b;
-	insn->size = 4;
+	/* Byte forms ignore the operand size prefix. */
+	insn->size = (insn->prefixes & I486_PFX_OPSIZE) ? 2 : 4;
 
 	switch (b) {
+	case 0xb0:
+		insn->size = 1;
+		/* fall through */
 	case 0xb1:
 		insn->op = I486_OP_CMPXCHG;
 		ret = decode_modrm(&d, insn);
 		break;
 
+	case 0xc0:
+		insn->size = 1;
+		/* fall through */
 	case 0xc1:
 		insn->op = I486_OP_XADD;
 		ret = decode_modrm(&d, insn);

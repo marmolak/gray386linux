@@ -47,15 +47,36 @@ static unsigned long *emu_reg32(struct pt_regs *regs, int reg)
 	return (unsigned long *)((char *)regs + emu_reg_offset[reg]);
 }
 
+static unsigned long emu_size_mask(int size)
+{
+	return size == 4 ? ~0UL : (1UL << (8 * size)) - 1;
+}
+
+/*
+ * Register access by operand size. Byte registers 0-3 are al, cl, dl,
+ * bl, and 4-7 are ah, ch, dh, bh: bits 8-15 of eax, ecx, edx, ebx.
+ */
 static unsigned long emu_get_reg(struct pt_regs *regs, int reg, int size)
 {
-	return *emu_reg32(regs, reg);
+	if (size == 1 && reg >= 4)
+		return (*emu_reg32(regs, reg - 4) >> 8) & 0xff;
+	return *emu_reg32(regs, reg) & emu_size_mask(size);
 }
 
 static void emu_set_reg(struct pt_regs *regs, int reg, int size,
 			unsigned long val)
 {
-	*emu_reg32(regs, reg) = val;
+	unsigned long mask = emu_size_mask(size);
+	unsigned long *r;
+
+	val &= mask;
+	if (size == 1 && reg >= 4) {
+		r = emu_reg32(regs, reg - 4);
+		*r = (*r & ~(mask << 8)) | (val << 8);
+		return;
+	}
+	r = emu_reg32(regs, reg);
+	*r = (*r & ~mask) | val;
 }
 
 static void emu_set_arith_flags(struct pt_regs *regs, unsigned long flags)
@@ -70,13 +91,33 @@ static unsigned long emu_add(unsigned long a, unsigned long b,
 {
 	unsigned long flags;
 
-	asm("addl %2, %0\n\t"
-	    "pushfl\n\t"
-	    "popl %1"
-	    : "+r" (a), "=r" (flags)
-	    : "r" (b)
-	    : "cc");
-	*res = a;
+	switch (size) {
+	case 1:
+		asm("addb %b2, %b0\n\t"
+		    "pushfl\n\t"
+		    "popl %1"
+		    : "+q" (a), "=r" (flags)
+		    : "q" (b)
+		    : "cc");
+		break;
+	case 2:
+		asm("addw %w2, %w0\n\t"
+		    "pushfl\n\t"
+		    "popl %1"
+		    : "+r" (a), "=r" (flags)
+		    : "r" (b)
+		    : "cc");
+		break;
+	default:
+		asm("addl %2, %0\n\t"
+		    "pushfl\n\t"
+		    "popl %1"
+		    : "+r" (a), "=r" (flags)
+		    : "r" (b)
+		    : "cc");
+		break;
+	}
+	*res = a & emu_size_mask(size);
 	return flags;
 }
 
@@ -85,12 +126,32 @@ static unsigned long emu_cmp(unsigned long a, unsigned long b, int size)
 {
 	unsigned long flags;
 
-	asm("cmpl %2, %1\n\t"
-	    "pushfl\n\t"
-	    "popl %0"
-	    : "=r" (flags)
-	    : "r" (a), "r" (b)
-	    : "cc");
+	switch (size) {
+	case 1:
+		asm("cmpb %b2, %b1\n\t"
+		    "pushfl\n\t"
+		    "popl %0"
+		    : "=r" (flags)
+		    : "q" (a), "q" (b)
+		    : "cc");
+		break;
+	case 2:
+		asm("cmpw %w2, %w1\n\t"
+		    "pushfl\n\t"
+		    "popl %0"
+		    : "=r" (flags)
+		    : "r" (a), "r" (b)
+		    : "cc");
+		break;
+	default:
+		asm("cmpl %2, %1\n\t"
+		    "pushfl\n\t"
+		    "popl %0"
+		    : "=r" (flags)
+		    : "r" (a), "r" (b)
+		    : "cc");
+		break;
+	}
 	return flags;
 }
 
@@ -317,7 +378,7 @@ int i486_emu_handle(struct pt_regs *regs)
 		break;
 
 	case I486_OP_CMPXCHG:
-		if (insn.prefixes & ~I486_PFX_LOCK)
+		if (insn.prefixes & ~(I486_PFX_LOCK | I486_PFX_OPSIZE))
 			return 0;
 		/* lock with a register operand raises #UD. */
 		if ((insn.prefixes & I486_PFX_LOCK) && !insn.is_mem)
@@ -326,7 +387,7 @@ int i486_emu_handle(struct pt_regs *regs)
 		break;
 
 	case I486_OP_XADD:
-		if (insn.prefixes & ~I486_PFX_LOCK)
+		if (insn.prefixes & ~(I486_PFX_LOCK | I486_PFX_OPSIZE))
 			return 0;
 		/* lock with a register operand raises #UD. */
 		if ((insn.prefixes & I486_PFX_LOCK) && !insn.is_mem)

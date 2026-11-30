@@ -12,8 +12,8 @@
 /* Instructions the emulator knows. */
 enum i486_op {
 	I486_OP_NONE = 0,
-	I486_OP_CMPXCHG,	/* 0f b1 /r */
-	I486_OP_XADD,		/* 0f c1 /r */
+	I486_OP_CMPXCHG,	/* 0f b0 /r, 0f b1 /r */
+	I486_OP_XADD,		/* 0f c0 /r, 0f c1 /r */
 	I486_OP_BSWAP,		/* 0f c8+r */
 	I486_OP_NOP,		/* endbr32: f3 0f 1e fb */
 };
@@ -42,7 +42,7 @@ struct i486_insn {
 	unsigned int prefixes;	/* I486_PFX_* */
 	unsigned char seg;	/* segment override prefix byte, if any */
 	unsigned char opcode;	/* opcode byte following 0x0f */
-	unsigned char size;	/* operand size in bytes */
+	unsigned char size;	/* operand size in bytes: 1, 2 or 4 */
 
 	/*
 	 * ModRM. For bswap, reg is the register encoded in the opcode.
