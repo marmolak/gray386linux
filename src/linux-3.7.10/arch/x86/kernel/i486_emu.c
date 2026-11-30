@@ -80,6 +80,20 @@ static unsigned long emu_add(unsigned long a, unsigned long b,
 	return flags;
 }
 
+/* Returns the EFLAGS of a - b, as set by cmp. */
+static unsigned long emu_cmp(unsigned long a, unsigned long b, int size)
+{
+	unsigned long flags;
+
+	asm("cmpl %2, %1\n\t"
+	    "pushfl\n\t"
+	    "popl %0"
+	    : "=r" (flags)
+	    : "r" (a), "r" (b)
+	    : "cc");
+	return flags;
+}
+
 static unsigned long emu_ea(struct pt_regs *regs, const struct i486_insn *insn)
 {
 	unsigned long ea = (unsigned long)insn->disp;
@@ -233,21 +247,30 @@ static int emu_rmw(struct pt_regs *regs, const struct i486_insn *insn,
 	return 0;
 }
 
-/* cmpxchg r/m, r: if (acc == r/m) r/m = r, ZF = 1; else acc = r/m, ZF = 0 */
+/*
+ * cmpxchg r/m, r: if (acc == r/m) r/m = r; else acc = r/m
+ * Flags are set as by "cmp r/m, acc".
+ */
 static bool emu_cmpxchg(struct pt_regs *regs, const struct i486_insn *insn,
 			unsigned long *dest)
 {
 	unsigned long acc = emu_get_reg(regs, I486_REG_AX, insn->size);
+	unsigned long flags;
 
-	if (acc == *dest) {
-		regs->flags |= X86_EFLAGS_ZF;
+	flags = emu_cmp(acc, *dest, insn->size);
+	emu_set_arith_flags(regs, flags);
+
+	if (flags & X86_EFLAGS_ZF)
 		*dest = emu_get_reg(regs, insn->reg, insn->size);
-		return true;
-	}
+	else
+		emu_set_reg(regs, I486_REG_AX, insn->size, *dest);
 
-	regs->flags &= ~X86_EFLAGS_ZF;
-	emu_set_reg(regs, I486_REG_AX, insn->size, *dest);
-	return false;
+	/*
+	 * The destination is always written, with its old value when the
+	 * comparison fails, like the i486 does. So a read-only destination
+	 * faults either way.
+	 */
+	return true;
 }
 
 /* xadd r/m, r: tmp = r + r/m; r = r/m; r/m = tmp */
@@ -296,11 +319,17 @@ int i486_emu_handle(struct pt_regs *regs)
 	case I486_OP_CMPXCHG:
 		if (insn.prefixes & ~I486_PFX_LOCK)
 			return 0;
+		/* lock with a register operand raises #UD. */
+		if ((insn.prefixes & I486_PFX_LOCK) && !insn.is_mem)
+			return 0;
 		ret = emu_rmw(regs, &insn, emu_cmpxchg);
 		break;
 
 	case I486_OP_XADD:
 		if (insn.prefixes & ~I486_PFX_LOCK)
+			return 0;
+		/* lock with a register operand raises #UD. */
+		if ((insn.prefixes & I486_PFX_LOCK) && !insn.is_mem)
 			return 0;
 		ret = emu_rmw(regs, &insn, emu_xadd);
 		break;
