@@ -9,7 +9,7 @@ CC = ../gray386/bin/musl-gcc
 CFLAGS := -Wall -static -m32 -march=i386 -mtune=i386 -fno-stack-protector \
 	-fomit-frame-pointer -mno-mmx -mno-sse -fno-pic -std=gnu11 -ggdb3
 
-TESTS = xadd endbr32 bswap
+TESTS = cmpxchg xadd endbr32 bswap
 
 # Tests are copied here to end up in the initramfs.
 INSTALL_DIR = ../gray386/_install/test

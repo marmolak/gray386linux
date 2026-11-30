@@ -12,9 +12,12 @@
 #define _GNU_SOURCE
 #endif
 
+#include <setjmp.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* EFLAGS bits. */
 #define FL_CF		0x0001UL
@@ -53,6 +56,46 @@ static inline bool emu_check_eq(const char *name, unsigned long got,
 #define CHECK(name, expr)               emu_check((name), !!(expr))
 #define CHECK_EQ(name, got, expected)   \
     emu_check_eq((name), (unsigned long)(got), (unsigned long)(expected))
+
+static sigjmp_buf emu_catch_jmp;
+static siginfo_t emu_catch_info;
+
+static void emu_catch_handler(int sig, siginfo_t *info, void *uc)
+{
+    (void) uc;
+    memcpy(&emu_catch_info, info, sizeof(emu_catch_info));
+    siglongjmp(emu_catch_jmp, sig);
+}
+
+/*
+ * Run fn(arg) and catch SIGSEGV, SIGILL and SIGBUS raised by it.
+ * Returns the signal number, or 0 when fn returned normally. The
+ * siginfo of the signal is stored in *info when info is not NULL.
+ */
+static inline int emu_catch(void (*fn)(void *), void *arg, siginfo_t *info)
+{
+    static const int sigs[] = { SIGSEGV, SIGILL, SIGBUS };
+    struct sigaction sa, old[3];
+    volatile int sig;
+    int i;
+
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = emu_catch_handler;
+    sa.sa_flags = SA_SIGINFO;
+    sigemptyset(&sa.sa_mask);
+    for (i = 0; i < 3; i++)
+        sigaction(sigs[i], &sa, &old[i]);
+
+    sig = sigsetjmp(emu_catch_jmp, 1);
+    if (sig == 0)
+        fn(arg);
+
+    for (i = 0; i < 3; i++)
+        sigaction(sigs[i], &old[i], NULL);
+    if (info)
+        memcpy(info, &emu_catch_info, sizeof(*info));
+    return sig;
+}
 
 static inline int emu_test_done(const char *test)
 {

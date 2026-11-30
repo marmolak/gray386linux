@@ -1,4 +1,5 @@
 # Test binaries.
+cmpxchg
 xadd
 endbr32
 bswap
