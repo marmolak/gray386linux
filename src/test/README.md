@@ -46,17 +46,26 @@ reference the emulator has to match.
 Building and running
 --------------------
 
-In the build environment (the tests are built with
-`../gray386/bin/musl-gcc`, like the rest of the user space):
+The release image (`make` in `src`) does not contain the tests. To get
+an image with them, run in `src`:
+
+    make testbuild          # or: ./graybuild.sh --test
+
+It builds everything as `make` does, installs the stripped tests into
+`gray386/_test/test` (never into `gray386/_install`, the release
+root), and builds the kernel with that directory added to the
+initramfs, as `results/bzImage-test`. Only this build overrides
+`CONFIG_INITRAMFS_SOURCE`; the next `make` builds the initramfs
+without the tests again. On the target run:
+
+    /test/run_all.sh
+
+In the build environment the tests can also be built and run on their
+own (they are built with `../gray386/bin/musl-gcc`, like the rest of
+the user space):
 
     make            # build
     make check      # build and run here (natively, see above)
-    make install    # copy the stripped tests to ../gray386/_install/test
-
-After `make install` rebuild the kernel: the initramfs includes
-`gray386/_install`. On the target run:
-
-    /test/run_all.sh
 
 The decoder unit test needs only a host compiler:
 

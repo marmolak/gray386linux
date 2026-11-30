@@ -8,6 +8,9 @@ for U in ${USERSPACE[*]}; do
     popd
 done
 
+make -C test clean
+make -C test/decoder clean
+
 # Build Linux kernel
 pushd ./build-kernel-env-with-nix/
         nix-shell --pure --command "make clean"

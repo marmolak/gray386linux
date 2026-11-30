@@ -13,8 +13,10 @@ TESTS = cmpxchg xadd endbr32 bswap memsafe hintnop singlestep kmsg
 
 STRIP ?= strip
 
-# Tests are copied here to end up in the initramfs.
-INSTALL_DIR = ../gray386/_install/test
+# "make testbuild" in src/ installs the tests here and adds this
+# directory to the initramfs of the test image only. Never install them
+# into gray386/_install: that is the release image.
+INSTALL_DIR = ../gray386/_test/test
 
 .PHONY: all check install clean
 

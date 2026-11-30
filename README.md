@@ -71,6 +71,11 @@ But if you don't like `make`, you can just type `./graybuild.sh` in `src`
 directory.
 In both cases, results will be placed in `results` directory.
 
+`make testbuild` (or `./graybuild.sh --test`) builds an image with the
+emulator tests from `src/test` in `/test` instead, as
+`results/bzImage-test`. The release image (`make`) never contains the
+tests. See [src/test](src/test/README.md).
+
 In case you want to make some changes then follow next steps.
 
 
