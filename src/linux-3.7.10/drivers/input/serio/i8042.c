@@ -55,8 +55,9 @@ static bool i8042_direct;
 module_param_named(direct, i8042_direct, bool, 0);
 MODULE_PARM_DESC(direct, "Put keyboard port into non-translated mode.");
 
-static bool i8042_dumbkbd;
-module_param_named(dumbkbd, i8042_dumbkbd, bool, 0);
+/* -1: not set on the command line, a platform quirk may decide. */
+static int i8042_dumbkbd = -1;
+module_param_named(dumbkbd, i8042_dumbkbd, bint, 0);
 MODULE_PARM_DESC(dumbkbd, "Pretend that controller can only read data from keyboard");
 
 static bool i8042_noloop;
@@ -1469,6 +1470,9 @@ static int __init i8042_init(void)
 	err = i8042_platform_init();
 	if (err)
 		return err;
+
+	if (i8042_dumbkbd < 0)
+		i8042_dumbkbd = 0;
 
 	err = i8042_controller_check();
 	if (err)

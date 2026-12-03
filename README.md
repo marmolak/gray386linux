@@ -36,8 +36,11 @@ NOTE FOR Pocket386 USERS!
 =========================
 
 Gray386linux runs on M6117 (386SX SOC), which is the heart of Pocket386.
-However, you need to add `i8042.dumbkbd=1` to the kernel command-line interface to disable the handling of
-keyboard LEDs in order to make the internal keyboard work.
+The internal keyboard works only when the kernel doesn't handle keyboard LEDs (`i8042.dumbkbd=1`).
+The kernel turns this on by itself when it finds `ALI6117` in the AMI BIOS ID string
+(dmesg: `i8042: ALi M6117 BIOS detected, using dumbkbd mode`). An external PS/2 keyboard
+then works too, only without LEDs. `i8042.dumbkbd=0` turns the quirk off; with another BIOS,
+add `i8042.dumbkbd=1` by hand.
 
 How to get a binary build?
 ==========================

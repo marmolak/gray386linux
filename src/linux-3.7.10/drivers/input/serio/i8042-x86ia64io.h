@@ -916,6 +916,34 @@ static inline int i8042_pnp_init(void) { return 0; }
 static inline void i8042_pnp_exit(void) { }
 #endif
 
+#ifdef CONFIG_X86
+/*
+ * Machines with the ALi M6117 (386SX SoC), e.g. Pocket386. They have no
+ * DMI, so match the AMI BIOS ID string at its fixed place, F000:F478,
+ * e.g. "50-0505-004444-01010111-071595-ALI6117".
+ *
+ * The built-in keyboard of the Pocket386 is fed into the i8042 by a
+ * microcontroller. A LED command makes the controller wait for an
+ * answer from an external PS/2 keyboard and the keyboard stops working,
+ * so don't send any commands to the keyboard (i8042.dumbkbd=1).
+ * i8042.dumbkbd=0 overrides this.
+ */
+#define I8042_AMI_BIOS_ID	0xff478
+#define I8042_AMI_BIOS_ID_LEN	40
+
+static bool __init i8042_bios_is_m6117(void)
+{
+	static const char m6117[] = "-ALI6117";
+	const char *id = phys_to_virt(I8042_AMI_BIOS_ID);
+	size_t len = strnlen(id, I8042_AMI_BIOS_ID_LEN);
+
+	if (len < sizeof(m6117) - 1 || len == I8042_AMI_BIOS_ID_LEN)
+		return false;
+	return !memcmp(id + len - (sizeof(m6117) - 1), m6117,
+		       sizeof(m6117) - 1);
+}
+#endif
+
 static int __init i8042_platform_init(void)
 {
 	int retval;
@@ -961,6 +989,11 @@ static int __init i8042_platform_init(void)
 
 	if (dmi_check_system(i8042_dmi_dritek_table))
 		i8042_dritek = true;
+
+	if (i8042_dumbkbd < 0 && i8042_bios_is_m6117()) {
+		pr_info("ALi M6117 BIOS detected, using dumbkbd mode\n");
+		i8042_dumbkbd = 1;
+	}
 
 	/*
 	 * A20 was already enabled during early kernel init. But some buggy
