@@ -36,7 +36,9 @@ if [ "$TEST_BUILD" = 1 ]; then
     pushd ./build-env-with-nix/
         nix-shell --pure --command "make -C test clean && make -C test install INSTALL_DIR=../gray386/_test/test"
         # DOS test programs for emu2-vm86, in /dos.
-        nix-shell --pure --command "pushd ./dostest/ && ./graybuild.sh ../gray386/_test/dos && popd"
+        for D in dostest im4gez-dos-vga vlak-1.00; do
+            nix-shell --pure --command "pushd ./${D}/ && ./graybuild.sh ../gray386/_test/dos && popd"
+        done
     popd
     # Overrides .config for this build only. The next release build
     # regenerates the initramfs without the tests.
