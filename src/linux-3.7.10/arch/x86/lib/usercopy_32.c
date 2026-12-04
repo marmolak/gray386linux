@@ -567,6 +567,56 @@ do {									\
 		: "memory");						\
 } while (0)
 
+static unsigned long copy_to_user_direct(void __user *to, const void *from,
+					 unsigned long n)
+{
+	stac();
+	if (movsl_is_ok(to, from, n))
+		__copy_user(to, from, n);
+	else
+		n = __copy_user_intel(to, from, n);
+	clac();
+	return n;
+}
+
+#ifndef CONFIG_X86_WP_WORKS_OK
+/*
+ * get_user_pages() refuses VM_IO/VM_PFNMAP mappings, such as the video
+ * memory mapped from /dev/mem (emu2-vm86 with EMU2_VGA=1), so read()
+ * into them failed with -EFAULT on the i386. A shared, writable PFN
+ * mapping has no copy-on-write and no page cache pages behind it, the
+ * missing WP bit doesn't matter there: write directly when the PTE is
+ * present and writable. A private mapping is left alone, its PTEs may
+ * still point to the original pages before copy-on-write.
+ *
+ * Called with mmap_sem held, so mprotect() can't take the write
+ * permission away meanwhile. Page faults are disabled: a PTE zapped
+ * after the check only makes the copy stop short, nothing is written
+ * through a PTE that doesn't allow it.
+ *
+ * n must not cross a page. Returns the number of bytes not copied.
+ */
+static unsigned long copy_to_user_pfnmap(void __user *to, const void *from,
+					 unsigned long n)
+{
+	const unsigned long need = VM_PFNMAP | VM_SHARED | VM_WRITE;
+	unsigned long addr = (unsigned long)to;
+	struct vm_area_struct *vma;
+	resource_size_t phys;
+	unsigned long prot;
+
+	vma = find_vma(current->mm, addr);
+	if (!vma || vma->vm_start > addr || (vma->vm_flags & need) != need ||
+	    follow_phys(vma, addr, FOLL_WRITE, &prot, &phys))
+		return n;
+
+	pagefault_disable();
+	n = copy_to_user_direct(to, from, n);
+	pagefault_enable();
+	return n;
+}
+#endif
+
 unsigned long __copy_to_user_ll(void __user *to, const void *from,
 				unsigned long n)
 {
@@ -609,8 +659,19 @@ survive:
 			}
 
 			if (retval != 1) {
+				unsigned long left = len;
+
+				if (retval == -EFAULT)
+					left = copy_to_user_pfnmap(to, from, len);
 				up_read(&current->mm->mmap_sem);
-				break;
+				if (left) {
+					n -= len - left;
+					break;
+				}
+				from += len;
+				to += len;
+				n -= len;
+				continue;
 			}
 
 			maddr = kmap_atomic(pg);
@@ -627,13 +688,7 @@ survive:
 		return n;
 	}
 #endif
-	stac();
-	if (movsl_is_ok(to, from, n))
-		__copy_user(to, from, n);
-	else
-		n = __copy_user_intel(to, from, n);
-	clac();
-	return n;
+	return copy_to_user_direct(to, from, n);
 }
 EXPORT_SYMBOL(__copy_to_user_ll);
 
