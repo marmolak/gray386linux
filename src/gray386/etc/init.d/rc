@@ -5,6 +5,7 @@
 
 /bin/mount -t proc p /proc
 /bin/mount -t sysfs s /sys
+/bin/mount -t devpts d /dev/pts
 
 # DOS programs run directly through dosrun and emu2-vm86: EXE by the
 # MZ header, COM by the extension (matched case sensitively).

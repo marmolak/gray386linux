@@ -7,6 +7,8 @@ nod /dev/ttyS2 666 0 0 c 4 66
 nod /dev/ttyS3 666 0 0 c 4 67
 nod /dev/tty 666 0 0 c 5 0
 nod /dev/tty0 620 0 0 c 4 0
+nod /dev/ptmx 666 0 0 c 5 2
+dir /dev/pts 755 0 0
 nod /dev/tty1 666 0 0 c 4 1
 nod /dev/tty2 666 0 0 c 4 2
 nod /dev/tty3 666 0 0 c 4 3
@@ -28,6 +30,7 @@ dir /bin 755 0 0
 dir /proc 755 0 0
 dir /sys 755 0 0
 dir /mnt 755 0 0
+dir /tmp 1777 0 0
 dir /etc 755 0 0
 dir /usr/ 755 0 0
 dir /usr/share/ 755 0 0 
