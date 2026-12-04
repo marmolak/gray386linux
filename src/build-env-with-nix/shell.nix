@@ -22,7 +22,6 @@ in
     pkg-config
     which
     autoconf
-    bison
     less
   ];
 
