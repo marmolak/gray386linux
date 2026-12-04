@@ -1,6 +1,8 @@
 incdir=$1
 libdir=$2
 ldso=$3
+# gray386: link_gcc_c_sequence without the libatomic of the host libc
+# (GCC 16 adds -latomic_asneeded there), the default of GCC 13.
 cat <<EOF
 %rename cpp_options old_cpp_options
 
@@ -15,6 +17,9 @@ cat <<EOF
 
 *libgcc:
 libgcc.a%s %:if-exists(libgcc_eh.a%s)
+
+*link_gcc_c_sequence:
+%{static|static-pie:--start-group} %G %{!nolibc:%L} %{static|static-pie:--end-group}%{!static:%{!static-pie:%G}}
 
 *startfile:
 %{!shared: $libdir/Scrt1.o} $libdir/crti.o crtbeginS.o%s
